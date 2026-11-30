@@ -11,7 +11,10 @@ The recommended approach for developing a Marimo notebook is to use the Marimo G
 make edit-notebook
 ```
 
-This [Confluence page](https://mitlibraries.atlassian.net/wiki/x/AYA3IgE) describes the update workflow for this notebook. All updates are done in coordination with and fully reviewed by the [DataEng team](https://github.com/orgs/MITLibraries/teams/dataeng).
+This [Confluence page](https://mitlibraries.atlassian.net/wiki/spaces/IN/pages/5914492983/marimo-cdps-dashboard#Dashboard-Update-Workflow) describes the update workflow for this notebook. All updates are done in coordination with and fully reviewed by the [DataEng team](https://github.com/orgs/MITLibraries/teams/dataeng).
+
+### Manual testing
+Follow these instructions whenever manual testing needed after a spec alignment or other significant code updates: [marimo-cdps-dashboard manual testing](https://mitlibraries.atlassian.net/wiki/spaces/IN/pages/5914492983/marimo-cdps-dashboard#Manual-Testing-Instructions)
 
 ### Testing
 To run tests:
