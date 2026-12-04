@@ -13,7 +13,7 @@
 
 import marimo
 
-__generated_with = "0.23.6"
+__generated_with = "0.25.2"
 app = marimo.App(width="medium")
 
 
@@ -77,7 +77,6 @@ def _(digitized_bag_ids, mo):
     import datetime as dt
     import io
     import logging
-    import math
     import mimetypes
     import os
     import re
@@ -396,23 +395,30 @@ def _(digitized_bag_ids, mo):
         return dataframe
 
     def convert_size(size_bytes):
-        """Convert byte counts into a human readable format."""
+        """Convert byte counts to a human-readable decimal format."""
         if size_bytes == 0:
-            return "0B"
+            return "0 B"
 
-        # Detect if the value is negative before converting to absolute value
+        units = ("B", "kB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB")
         is_negative = size_bytes < 0
-        size_bytes = abs(size_bytes)
+        value = abs(size_bytes)
+        i = 0
 
-        size_name = ("B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB")
-        i = math.floor(math.log(size_bytes, 1024))
-        p = math.pow(1024, i)
-        s = round(size_bytes / p, 2)
-        result = f"{s} {size_name[i]}"
+        while value >= 1000 and i < len(units) - 1:
+            value /= 1000
+            i += 1
 
-        if is_negative:
-            result = f"-{result}"
-        return result
+        result = f"{round(value, 2)} {units[i]}"
+        return f"-{result}" if is_negative else result
+
+    def add_percent_of_total(table, value_col, percent_col="percent_of_total"):
+        total = table[value_col].sum()
+        table[percent_col] = (
+            (table[value_col] / total * 100).round(2).astype(str) + "%"
+            if total
+            else float("nan")
+        )
+        return table
 
     def file_count_growth_by_field(
         start_df: pd.DataFrame, end_df: pd.DataFrame, field: str
@@ -421,7 +427,11 @@ def _(digitized_bag_ids, mo):
         file_count_start = start_df.groupby(field).size()
         file_count_end = end_df.groupby(field).size()
         return calculate_growth_by_field(
-            file_count_start, file_count_end, field, "start file count", "end file count"
+            file_count_start,
+            file_count_end,
+            field,
+            "start file count",
+            "end file count",
         )
 
     def storage_growth_by_field(
@@ -481,6 +491,7 @@ def _(digitized_bag_ids, mo):
 
     return (
         ClientError,
+        add_percent_of_total,
         boto3,
         convert_size,
         create_dataframe_for_date,
@@ -544,7 +555,7 @@ def _(dt, mo):
     # Select date from calendar element
 
     yesterday = (dt.datetime.now() - dt.timedelta(days=1)).date()
-    date_selector = mo.ui.date(value=str(yesterday), label="Select inventory Date")
+    date_selector = mo.ui.date(value=str(yesterday), label="Select Inventory Date")
     date_selector
     return date_selector, yesterday
 
@@ -587,7 +598,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(cdps_df, go, mo):
+def _(add_percent_of_total, cdps_df, go, mo):
     # File counts
 
     # Data views generated from filtered dataframes
@@ -597,24 +608,31 @@ def _(cdps_df, go, mo):
         .to_frame("file count")
         .sort_values(by="bucket", ascending=False)
     )
+    file_bucket_data = add_percent_of_total(file_bucket_data, "file count")
+
     file_status_data = (
         cdps_df.groupby("status")
         .size()
         .to_frame("file count")
         .sort_values(by="status", ascending=False)
     )
+    file_status_data = add_percent_of_total(file_status_data, "file count")
+
     file_bucket_status_data = (
         cdps_df.groupby(["bucket", "status"])
         .size()
         .to_frame("file count")
         .sort_values(by="bucket", ascending=False)
     )
+    file_bucket_status_data = add_percent_of_total(file_bucket_status_data, "file count")
+
     file_preservation_data = (
         cdps_df.groupby("preservation_level")
         .size()
         .to_frame("file count")
         .sort_values(by="preservation_level", ascending=False)
     )
+    file_preservation_data = add_percent_of_total(file_preservation_data, "file count")
 
     # Create pie chart for presevation level
     file_preservation_data = file_preservation_data.reset_index()
@@ -650,7 +668,7 @@ def _(cdps_df, go, mo):
 
 
 @app.cell(hide_code=True)
-def _(cdps_df, convert_size, go, mo):
+def _(add_percent_of_total, cdps_df, convert_size, go, mo, pd):
     # File type data
 
     # Data views generated from filtered dataframes
@@ -660,12 +678,28 @@ def _(cdps_df, convert_size, go, mo):
         .to_frame("file count")
         .sort_values(by="file count", ascending=False)
     )
+    file_extensions_file_count_data = add_percent_of_total(
+        file_extensions_file_count_data, "file count"
+    )
+
+    file_extensions_size_data = (
+        cdps_df.groupby("extension")["size"]
+        .sum()
+        .to_frame("bytes")
+        .sort_values(by="bytes", ascending=False)
+    )
+    file_extensions_size_data["size"] = file_extensions_size_data["bytes"].apply(
+        convert_size
+    )
 
     mimetype_file_count_data = (
         cdps_df.groupby("mimetype")
         .size()
         .to_frame("file count")
         .sort_values(by="file count", ascending=False)
+    )
+    mimetype_file_count_data = add_percent_of_total(
+        mimetype_file_count_data, "file count"
     )
 
     mimetype_size_data = (
@@ -674,25 +708,47 @@ def _(cdps_df, convert_size, go, mo):
         .to_frame("bytes")
         .sort_values(by="bytes", ascending=False)
     )
-    mimetype_size_data["size"] = mimetype_size_data["bytes"].apply(
-        lambda x: convert_size(x)
-    )
 
-    top10_mimetype_size_data = mimetype_size_data.head(10)
-    top10_mimetype_size_data = top10_mimetype_size_data.reset_index()
+    mimetype_size_data["size"] = mimetype_size_data["bytes"].apply(convert_size)
 
-    # Create pie chart for top 10 mimetypes
+    # Keep the top 10 and combine all remaining mimetypes into one slice
+    top10_mimetype_size_data = mimetype_size_data.head(10).reset_index()
+    other_mimetypes = mimetype_size_data.iloc[10:]
+
+    if not other_mimetypes.empty:
+        other_bytes = other_mimetypes["bytes"].sum()
+        everything_else = pd.DataFrame(
+            [
+                {
+                    "mimetype": "Everything else",
+                    "bytes": other_bytes,
+                    "size": convert_size(other_bytes),
+                }
+            ]
+        )
+
+        top10_mimetype_size_data = pd.concat(
+            [top10_mimetype_size_data, everything_else],
+            ignore_index=True,
+        )
+
+    # Percentages are calculated across the top 10 plus the remainder
+    top10_mimetype_size_data = add_percent_of_total(top10_mimetype_size_data, "bytes")
+
     top10_mimetype_size_chart = go.Figure(
         data=[
             go.Pie(
                 labels=top10_mimetype_size_data["mimetype"],
                 values=top10_mimetype_size_data["bytes"],
-                title="Total storage size for top 10 mimetypes",
+                textinfo="label+percent",
+                title="Storage by mimetype (top 10 + everything else)",
             )
         ]
     )
-    mimetype_size_data = mimetype_size_data.drop("bytes", axis=1)
-    top10_mimetype_size_data = top10_mimetype_size_data.drop("bytes", axis=1)
+
+    # Drop bytes only after creating the chart
+    mimetype_size_data = mimetype_size_data.drop(columns=["bytes"])
+    top10_mimetype_size_data = top10_mimetype_size_data.drop(columns=["bytes"])
 
     # Organizes the data views into tables vertically with labels
     file_type_display = mo.vstack(
@@ -702,6 +758,8 @@ def _(cdps_df, convert_size, go, mo):
             ),
             mo.md("#### File count by file extension"),
             mo.ui.table(file_extensions_file_count_data, selection=None, page_size=25),
+            mo.md("#### Storage size by file extension"),
+            mo.ui.table(file_extensions_size_data, selection=None, page_size=25),
             mo.md("#### File count by mimetype"),
             mo.ui.table(mimetype_file_count_data, selection=None, page_size=25),
             mo.md("#### Storage size by mimetype"),
@@ -716,7 +774,7 @@ def _(cdps_df, convert_size, go, mo):
 
 
 @app.cell
-def _(cdps_df, convert_size, go, mo):
+def _(add_percent_of_total, cdps_df, convert_size, go, mo):
     # Storage data
 
     # Data views generated from filtered dataframes
@@ -731,6 +789,7 @@ def _(cdps_df, convert_size, go, mo):
             )
         ]
     )
+    storage_bucket_data = add_percent_of_total(storage_bucket_data, "size")
     storage_bucket_data = storage_bucket_data.assign(
         size=lambda x: x["size"].apply(convert_size)
     )
@@ -746,6 +805,7 @@ def _(cdps_df, convert_size, go, mo):
             )
         ]
     )
+    storage_status_data = add_percent_of_total(storage_status_data, "size")
     storage_status_data = storage_status_data.assign(
         size=lambda x: x["size"].apply(convert_size)
     )
@@ -754,6 +814,7 @@ def _(cdps_df, convert_size, go, mo):
         cdps_df.groupby(["status", "bucket"])["size"].sum().sort_values(ascending=True)
     )
     storage_status_bucket_data = storage_status_bucket.reset_index()
+    storage_status_bucket_data = add_percent_of_total(storage_status_bucket_data, "size")
     storage_status_bucket_data = storage_status_bucket_data.assign(
         size=lambda x: x["size"].apply(convert_size)
     )
@@ -771,6 +832,7 @@ def _(cdps_df, convert_size, go, mo):
             )
         ]
     )
+    storage_preservation_data = add_percent_of_total(storage_preservation_data, "size")
     storage_preservation_data = storage_preservation_data.assign(
         size=lambda x: x["size"].apply(convert_size)
     )
@@ -779,8 +841,8 @@ def _(cdps_df, convert_size, go, mo):
     largest_file_data = {
         "File extension": largest_file["extension"],
         "Storage size": convert_size(largest_file["size"]),
-        "Bag": largest_file["bagname"],
-        "Parquet file": largest_file["parquet_file"],
+        "AIP": largest_file["bagname"],
+        "Bucket": largest_file["bucket"],
     }
 
     metadata_files_data = cdps_df[cdps_df["status"] == "metadata"]
@@ -788,8 +850,8 @@ def _(cdps_df, convert_size, go, mo):
     largest_metadata_file_data = {
         "File extension": largest_metadata_file["extension"],
         "Storage size": convert_size(largest_metadata_file["size"]),
-        "Bag": largest_metadata_file["bagname"],
-        "Parquet file": largest_metadata_file["parquet_file"],
+        "AIP": largest_metadata_file["bagname"],
+        "Bucket": largest_metadata_file["bucket"],
     }
 
     top10_largest_files_data = (
@@ -847,7 +909,7 @@ def _(cdps_df, convert_size, go, mo):
 
 
 @app.cell
-def _(cdps_df, convert_size, mo):
+def _(add_percent_of_total, cdps_df, convert_size, mo):
     # AIPs
 
     # Data views generated from filtered dataframes
@@ -861,6 +923,7 @@ def _(cdps_df, convert_size, mo):
         .sort_values(ascending=False)
         .reset_index()
     )
+    aip_count_by_bucket_data = add_percent_of_total(aip_count_by_bucket_data, "uuid")
 
     aips_by_size_data = (
         aip_df.groupby("bagname")["size"].sum().sort_values(ascending=False).reset_index()
@@ -910,7 +973,7 @@ def _(cdps_df, convert_size, mo):
 
 
 @app.cell(hide_code=True)
-def _(cdps_df, convert_size, go, mo):
+def _(add_percent_of_total, cdps_df, convert_size, go, mo):
     # Born-digital vs. digitized content
 
     # Data views generated from filtered dataframes
@@ -929,6 +992,9 @@ def _(cdps_df, convert_size, go, mo):
             )
         ]
     )
+    born_digital_digitized_size_data = add_percent_of_total(
+        born_digital_digitized_size_data, "size"
+    )
     born_digital_digitized_size_data = born_digital_digitized_size_data.assign(
         size=lambda x: x["size"].apply(convert_size)
     )
@@ -940,6 +1006,9 @@ def _(cdps_df, convert_size, go, mo):
     )
     born_digital_digitized_bucket_size_data = (
         born_digital_digitized_bucket_size_data.reset_index()
+    )
+    born_digital_digitized_bucket_size_data = add_percent_of_total(
+        born_digital_digitized_bucket_size_data, "size"
     )
     born_digital_digitized_bucket_size_data = (
         born_digital_digitized_bucket_size_data.assign(
@@ -953,6 +1022,9 @@ def _(cdps_df, convert_size, go, mo):
         .sort_values(ascending=False)
         .to_frame("file count")
         .reset_index()
+    )
+    born_digital_digitized_file_count_data = add_percent_of_total(
+        born_digital_digitized_file_count_data, "file count"
     )
 
     # Organizes the data views into tables vertically with labels
@@ -979,7 +1051,7 @@ def _(cdps_df, convert_size, go, mo):
 
 
 @app.cell(hide_code=True)
-def _(cdps_df, convert_size, go, mo):
+def _(add_percent_of_total, cdps_df, convert_size, go, mo):
     # AV vs. Image
 
     # Data views generated from filtered dataframes
@@ -989,12 +1061,14 @@ def _(cdps_df, convert_size, go, mo):
         .to_frame("file count")
         .reset_index()
     )
+    av_file_count_data = add_percent_of_total(av_file_count_data, "file count")
     av_file_count_data.sort_values(by="file count", ascending=False)
 
     av_storage_size_data = (
         cdps_df.groupby("is_av_image")["size"].sum().to_frame("bytes").reset_index()
     )
     av_storage_size_data.sort_values(by="bytes", ascending=False)
+    av_storage_size_data = add_percent_of_total(av_storage_size_data, "bytes")
     av_storage_size_data["size"] = av_storage_size_data["bytes"].apply(
         lambda x: convert_size(x)
     )
@@ -1027,11 +1101,29 @@ def _(cdps_df, convert_size, go, mo):
 
 
 @app.cell(hide_code=True)
-def _(cdps_df, convert_size, go, mo):
+def _(add_percent_of_total, cdps_df, convert_size, go, mo):
     # Original files
 
     # Data views generated from filtered dataframes
     original_files = cdps_df[cdps_df["status"] == "original content"].copy()
+
+    # Original Files Summary stats
+    total_original_files = mo.stat(
+        label="Total original files",
+        value=f"{len(original_files):,}",
+    )
+
+    total_original_storage = mo.stat(
+        label="Total original files storage size",
+        value=f"{convert_size(original_files['size'].sum())}",
+    )
+
+    # Organizes the summary stats horizontally
+    original_summary = mo.hstack(
+        [total_original_files, total_original_storage],
+        widths="equal",
+        gap=1,
+    )
 
     original_files_extension_file_count_data = (
         original_files.groupby("extension")
@@ -1039,6 +1131,9 @@ def _(cdps_df, convert_size, go, mo):
         .to_frame("file count")
         .sort_values(by="file count", ascending=False)
         .reset_index()
+    )
+    original_files_extension_file_count_data = add_percent_of_total(
+        original_files_extension_file_count_data, "file count"
     )
 
     original_files_mimetype_file_count_data = (
@@ -1048,6 +1143,9 @@ def _(cdps_df, convert_size, go, mo):
         .sort_values(by="file count", ascending=False)
         .reset_index()
     )
+    original_files_mimetype_file_count_data = add_percent_of_total(
+        original_files_mimetype_file_count_data, "file count"
+    )
 
     original_files_preservation_level_file_count_data = (
         original_files.groupby("preservation_level")
@@ -1056,6 +1154,9 @@ def _(cdps_df, convert_size, go, mo):
         .sort_values(by="file count", ascending=False)
         .reset_index()
     )
+    original_files_preservation_level_file_count_data = add_percent_of_total(
+        original_files_preservation_level_file_count_data, "file count"
+    )
 
     original_files_mimetype_size_data = (
         original_files.groupby("mimetype")["size"]
@@ -1063,23 +1164,19 @@ def _(cdps_df, convert_size, go, mo):
         .to_frame("bytes")
         .sort_values(by="bytes", ascending=False)
     )
+    original_files_mimetype_size_data = add_percent_of_total(
+        original_files_mimetype_size_data, "bytes"
+    )
     original_files_mimetype_size_data["size"] = original_files_mimetype_size_data[
         "bytes"
     ].apply(lambda x: convert_size(x))
 
     # Create pie chart for top 10 mimetypes
-    top10_original_files_mimetype_size_data = original_files_mimetype_size_data.head(10)
+    top10_original_files_mimetype_size_data = original_files_mimetype_size_data.head(
+        10
+    ).drop(columns=["percent_of_total"])
     top10_original_files_mimetype_size_data = (
         top10_original_files_mimetype_size_data.reset_index()
-    )
-    top10_original_files_mimetype_chart = go.Figure(
-        data=[
-            go.Pie(
-                labels=top10_original_files_mimetype_size_data["mimetype"],
-                values=top10_original_files_mimetype_size_data["bytes"],
-                title="Total storage size for top 10 original file mimetypes",
-            )
-        ]
     )
     original_files_mimetype_size_data = original_files_mimetype_size_data.drop(
         "bytes", axis=1
@@ -1105,6 +1202,9 @@ def _(cdps_df, convert_size, go, mo):
             )
         ]
     )
+    original_files_born_digital_digitized_size_data = add_percent_of_total(
+        original_files_born_digital_digitized_size_data, "size"
+    )
     original_files_born_digital_digitized_size_data = (
         original_files_born_digital_digitized_size_data.assign(
             size=lambda x: x["size"].apply(convert_size)
@@ -1117,6 +1217,8 @@ def _(cdps_df, convert_size, go, mo):
             mo.md(
                 "This section presets data points about 'original files' which, for the purposes of this notebook, are files that are not duplicate copies, normalizations, access derivatives, or metadata. The data points filter for original files and repeat some of the statistics presented in other sections. These data points help us dig slightly deeper into collection content analysis."
             ),
+            mo.md("#### Original files summary"),
+            original_summary,
             mo.md("#### Original files by file extension"),
             mo.ui.table(
                 original_files_extension_file_count_data, selection=None, page_size=25
@@ -1128,19 +1230,19 @@ def _(cdps_df, convert_size, go, mo):
             mo.md("#### Original files by mimetype and storage size"),
             mo.ui.table(original_files_mimetype_size_data, selection=None, page_size=25),
             mo.md("#### Storage size for top 10 original file mimetypes"),
-            mo.ui.plotly(top10_original_files_mimetype_chart),
             mo.ui.table(
                 top10_original_files_mimetype_size_data, selection=None, page_size=25
             ),
             mo.md("#### Original files storage size by born-digital vs. digitized"),
             mo.ui.plotly(original_files_born_digital_digitized_size_chart),
             mo.ui.table(
-                original_files_preservation_level_file_count_data,
+                original_files_born_digital_digitized_size_data,
                 selection=None,
                 page_size=25,
             ),
+            mo.md("#### Original files storage size by preservation level"),
             mo.ui.table(
-                original_files_born_digital_digitized_size_data,
+                original_files_preservation_level_file_count_data,
                 selection=None,
                 page_size=25,
             ),
@@ -1416,7 +1518,7 @@ def _(convert_size, end_df, mo, start_df):
 
 
 @app.cell(hide_code=True)
-def _(convert_size, end_aip_df, mo, start_aip_df):
+def _(convert_size, end_aip_df, mo, start_aip_df, storage_growth_by_field):
     # AIP and preserved content comparisons
 
     # Preserved file count statistics
@@ -1490,6 +1592,37 @@ def _(convert_size, end_aip_df, mo, start_aip_df):
         value=largest_aip_data,
     )
 
+    # Storage growth by status
+    pres_growth_by_status_data = storage_growth_by_field(
+        start_aip_df, end_aip_df, "status"
+    )
+    pres_growth_by_status_table = mo.ui.table(
+        pres_growth_by_status_data,
+        label="Preservation storage size growth by status",
+        selection=None,
+        page_size=25,
+    )
+
+    # Storage growth digitized vs born digital
+    pres_growth_by_digitized_borndigital = storage_growth_by_field(
+        start_aip_df, end_aip_df, "is_digitized_AIP"
+    )
+    pres_growth_by_digitized_borndigital_table = mo.ui.table(
+        pres_growth_by_digitized_borndigital,
+        label="Preservation storage size growth by digitized or born digital",
+        selection=None,
+        page_size=25,
+    )
+
+    # Storage growth by extension
+    pres_growth_by_av = storage_growth_by_field(start_aip_df, end_aip_df, "is_av_image")
+    pres_growth_by_av_table = mo.ui.table(
+        pres_growth_by_av,
+        label="Preservation storage size growth by AV, Still Image, and everything else",
+        selection=None,
+        page_size=25,
+    )
+
     # Displays
 
     preserved_file_display = mo.hstack(
@@ -1529,6 +1662,10 @@ def _(convert_size, end_aip_df, mo, start_aip_df):
             mo.md("_AIP storage size growths:_"),
             preserved_storage_display,
             largest_aip_table,
+            mo.md("_AIP specific stats (excludes Submission and Dissemination):_"),
+            pres_growth_by_status_table,
+            pres_growth_by_digitized_borndigital_table,
+            pres_growth_by_av_table,
         ]
     )
     return (preserved_growth_display,)
@@ -1614,6 +1751,17 @@ def _(end_df, mo, start_df, storage_growth_by_field):
         page_size=25,
     )
 
+    # Storage growth digitized vs born digital
+    storage_growth_by_digitized_borndigital = storage_growth_by_field(
+        start_df, end_df, "is_digitized_AIP"
+    )
+    storage_growth_by_digitized_borndigital_table = mo.ui.table(
+        storage_growth_by_digitized_borndigital,
+        label="Storage size growth by digitized or born digital",
+        selection=None,
+        page_size=25,
+    )
+
     # display
 
     storage_growth_display = mo.vstack(
@@ -1621,6 +1769,7 @@ def _(end_df, mo, start_df, storage_growth_by_field):
             storage_growth_by_bucket_table,
             storage_growth_by_status_table,
             storage_growth_by_preservation_level_table,
+            storage_growth_by_digitized_borndigital_table,
         ]
     )
     return (storage_growth_display,)
@@ -1680,12 +1829,22 @@ def _(
         page_size=25,
     )
 
+    # Storage growth by extension
+    storage_growth_by_av = storage_growth_by_field(start_df, end_df, "is_av_image")
+    storage_growth_by_av_table = mo.ui.table(
+        storage_growth_by_av,
+        label="Storage size growth by AV, Still Image, and everything else",
+        selection=None,
+        page_size=25,
+    )
+
     file_type_growth_display = mo.vstack(
         [
             file_type_growth_by_extension_table,
             file_type_growth_by_mimetype_table,
             storage_growth_by_mimetype_table,
             storage_growth_by_extension_table,
+            storage_growth_by_av_table,
         ]
     )
     return (file_type_growth_display,)
@@ -1696,7 +1855,7 @@ def _(mo):
     # about comparison
     about_comparison = mo.md(
         """The notebook creates comparison statistics by comparing the inventories for the selected end date to the inventories for the selected start date. It does not comprehensively compare all data from the selected date range. For example, if an AIP was both added and deleted between the selected dates, the comparison statstics are unaware that it ever existed.\n
-    The comparison statistics analyze data from the preservation storage buckets (AIPStores 1 through 5), the Submission bucket, and the Dissemination bucket. The statistics usually analyze all buckets, but stats in the "archival information packages" section have been filtered to only analyze the preservation AIPStores."""
+    The comparison statistics analyze data from the preservation storage buckets (AIPStores 1 through 5), the Submission bucket, and the Dissemination bucket. The statistics usually analyze all buckets, but stats in the "archival information packages" section have been filtered to only analyze the preservation AIPStores. Because data from all buckets is analyzed, it is possible for there to be comparisons that show declines in storage and file counts. This is often because content was copied from Submission to a preservation bucket (temporarily doubling that content's count) and then weeks later the Submission copy was deleted (lowering the totals across all storage)."""
     )
     return (about_comparison,)
 
