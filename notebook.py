@@ -87,6 +87,7 @@ def _(digitized_bag_ids, mo):
     import boto3
     import numpy as np
     import pandas as pd
+    import plotly.express as px
     import plotly.graph_objects as go
     from botocore.exceptions import ClientError
 
@@ -212,6 +213,7 @@ def _(digitized_bag_ids, mo):
             .pipe(is_aip)
             .pipe(set_status)
             .pipe(is_av_image)
+            .pipe(is_aws_min)
         )
 
     def rename_bucket(dataframe: pd.DataFrame) -> pd.DataFrame:
@@ -394,6 +396,15 @@ def _(digitized_bag_ids, mo):
         )
         return dataframe
 
+    def is_aws_min(dataframe: pd.DataFrame) -> pd.DataFrame:
+        """Identifies if file is less than 128KB (AWS billing minimum)."""
+        dataframe.loc[:, "is_aws_min"] = np.where(
+            dataframe["size"] < 131072,
+            "Smaller than 128 kB",
+            "128 kB or larger",
+        )
+        return dataframe
+
     def convert_size(size_bytes):
         """Convert byte counts to a human-readable decimal format."""
         if size_bytes == 0:
@@ -501,6 +512,7 @@ def _(digitized_bag_ids, mo):
         logger,
         os,
         pd,
+        px,
         re,
         storage_growth_by_field,
         urlparse,
@@ -598,7 +610,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(add_percent_of_total, cdps_df, go, mo):
+def _(add_percent_of_total, cdps_df, go, mo, pd, px):
     # File counts
 
     # Data views generated from filtered dataframes
@@ -646,6 +658,64 @@ def _(add_percent_of_total, cdps_df, go, mo):
         ]
     )
 
+    file_bucket_aws_status_data = (
+        cdps_df.groupby(["bucket", "is_aws_min"])
+        .size()
+        .to_frame("file count")
+        .sort_values(by="bucket", ascending=False)
+    )
+    file_bucket_aws_status_data = add_percent_of_total(
+        file_bucket_aws_status_data, "file count"
+    )
+
+    bins = [
+        -float("inf"),
+        5_000,
+        10_000,
+        100_000,
+        1_000_000,
+        10_000_000,
+        100_000_000,
+        float("inf"),
+    ]
+
+    labels = [
+        "<5 kB",
+        "5-10 kB",
+        "10-100 kB",
+        "100 kB-1 MB",
+        "1-10 MB",
+        "10-100 MB",
+        ">100 MB",
+    ]
+
+    cdps_df["size_range"] = pd.cut(
+        cdps_df["size"],
+        bins=bins,
+        labels=labels,
+        right=False,
+    )
+
+    file_size_distribution_data = (
+        cdps_df.groupby("size_range", observed=False)
+        .size()
+        .reindex(labels, fill_value=0)
+        .rename("file_count")
+        .reset_index()
+    )
+
+    file_size_distribution_chart = px.bar(
+        file_size_distribution_data,
+        x="size_range",
+        y="file_count",
+        text="file_count",
+        labels={"size_range": "File size", "file_count": "Number of files"},
+        title="File counts by size range",
+    )
+    file_size_distribution_data = add_percent_of_total(
+        file_size_distribution_data, "file_count"
+    )
+
     # Organizes the data views into tables vertically with labels
     file_counts_display = mo.vstack(
         [
@@ -661,6 +731,11 @@ def _(add_percent_of_total, cdps_df, go, mo):
             mo.md("#### File count by preservation level"),
             mo.ui.plotly(file_preservation_chart),
             mo.ui.table(file_preservation_data, selection=None, page_size=25),
+            mo.md("#### File count by bucket and AWS billing minimum"),
+            mo.ui.table(file_bucket_aws_status_data, selection=None, page_size=25),
+            mo.md("#### File size distribution"),
+            mo.ui.plotly(file_size_distribution_chart),
+            mo.ui.table(file_size_distribution_data, selection=None, page_size=25),
         ],
         gap=1,
     )
